@@ -15,6 +15,17 @@ if ! command -v "$PYTHON_BIN" >/dev/null 2>&1; then
   exit 1
 fi
 
+# Say so here rather than letting pip fail halfway through building a wheel,
+# which reads like a broken project instead of the wrong interpreter. 3.10 is
+# the floor for the syntax this codebase uses (dataclass slots, `X | None`
+# annotations evaluated at runtime by Pydantic).
+PY_VERSION="$("$PYTHON_BIN" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+if ! "$PYTHON_BIN" -c 'import sys; raise SystemExit(0 if sys.version_info >= (3, 10) else 1)'; then
+  echo "Error: $PYTHON_BIN is Python $PY_VERSION; this needs 3.10 or newer." >&2
+  echo "       Point PYTHON_BIN at a newer interpreter, e.g. PYTHON_BIN=python3.12 ./start.sh" >&2
+  exit 1
+fi
+
 if [[ ! -x ".venv/bin/python" ]]; then
   echo "[start] Creating virtual environment..."
   "$PYTHON_BIN" -m venv .venv

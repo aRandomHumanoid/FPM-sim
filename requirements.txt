@@ -1,6 +1,19 @@
-fastapi==0.115.0
-uvicorn[standard]==0.30.6
-python-multipart==0.0.9
-numpy==2.1.1
-trimesh==4.4.9
-rtree==1.3.0
+# Lower bounds rather than exact pins.
+#
+# The previous exact set only installs on Python 3.10-3.12: numpy 2.1.1
+# publishes no wheel for 3.13 or newer, so pip falls back to building it from
+# source -- slow at best, and a hard failure without a complete C/C++
+# toolchain. Either way ./start.sh dies during dependency install, after
+# creating the venv, which reads like a broken project rather than the wrong
+# interpreter.
+#
+# These are the oldest versions known to work; pip resolves something
+# compatible with whichever supported Python you have. Last verified together
+# on Python 3.14.6 with fastapi 0.165.0, uvicorn 0.55.0, python-multipart
+# 0.0.34, numpy 2.5.5, trimesh 5.2.2, rtree 1.4.1.
+fastapi>=0.115.0
+uvicorn[standard]>=0.30.6
+python-multipart>=0.0.9
+numpy>=2.1.1
+trimesh>=4.4.9
+rtree>=1.3.0
