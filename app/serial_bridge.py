@@ -12,6 +12,13 @@ UnregisterSink = Callable[[SerialSink], None]
 EnqueueLine = Callable[[str], Awaitable[None]]
 RxLineCallback = Callable[[str], Awaitable[None]]
 
+# Nothing is required to be attached to the virtual serial port, so the PTY is
+# treated as best effort: lines are buffered up to this much and the oldest are
+# dropped past it. Writing straight to a blocking master instead stalls the
+# command worker as soon as the kernel's tty buffer fills (a few KB, which is
+# only tens of commands), because the worker awaits each serial line it emits.
+MAX_TX_BUFFER_BYTES = 64 * 1024
+
 
 class VirtualSerialBridge:
     def __init__(self) -> None:
@@ -23,6 +30,8 @@ class VirtualSerialBridge:
         self._rx_task: asyncio.Task[None] | None = None
         self._sink: SerialSink | None = None
         self._rx_buffer = ""
+        self._tx_buffer = bytearray()
+        self._tx_dropped_lines = 0
         self._enqueue_line: EnqueueLine | None = None
         self._unregister_sink: UnregisterSink | None = None
         self._on_rx_line: RxLineCallback | None = None
@@ -42,7 +51,8 @@ class VirtualSerialBridge:
             self.master_fd, self.slave_fd = os.openpty()
             self.device_path = os.ttyname(self.slave_fd)
             tty.setraw(self.slave_fd)
-            os.set_blocking(self.master_fd, True)
+            # The master must be non-blocking: see MAX_TX_BUFFER_BYTES above.
+            os.set_blocking(self.master_fd, False)
             os.set_blocking(self.slave_fd, True)
         except OSError as exc:
             self.error = str(exc)
@@ -78,21 +88,67 @@ class VirtualSerialBridge:
             "enabled": self.device_path is not None,
             "path": self.device_path,
             "error": self.error,
+            "pending_tx_bytes": len(self._tx_buffer),
+            "dropped_tx_lines": self._tx_dropped_lines,
         }
 
     async def _write_to_host(self, message: str) -> None:
         if self.master_fd is None:
             return
 
-        payload = (message + "\r\n").encode("utf-8", errors="replace")
-        await asyncio.to_thread(os.write, self.master_fd, payload)
+        self._tx_buffer += (message + "\r\n").encode("utf-8", errors="replace")
+        self._trim_tx_buffer()
+        self._flush_tx()
+
+    def _trim_tx_buffer(self) -> None:
+        """Drop the oldest whole lines until the buffer is back under its cap.
+
+        Whole lines, so that a host attaching midway through a long job reads
+        intact lines rather than the tail of one spliced onto the next.
+        """
+        while len(self._tx_buffer) > MAX_TX_BUFFER_BYTES:
+            newline = self._tx_buffer.find(b"\n")
+            if newline == -1:
+                self._tx_buffer.clear()
+                self._tx_dropped_lines += 1
+                return
+            del self._tx_buffer[: newline + 1]
+            self._tx_dropped_lines += 1
+
+    def _flush_tx(self) -> None:
+        """Push as much of the buffer as the PTY will take right now.
+
+        Never blocks: whatever does not fit stays buffered for the next flush,
+        which the read loop attempts on every poll.
+        """
+        while self._tx_buffer and self.master_fd is not None:
+            try:
+                written = os.write(self.master_fd, self._tx_buffer)
+            except BlockingIOError:
+                return
+            except OSError as exc:
+                self.error = str(exc)
+                return
+            if written <= 0:
+                return
+            del self._tx_buffer[:written]
 
     async def _read_loop(self) -> None:
         while True:
             if self.master_fd is None:
                 return
 
-            chunk = await asyncio.to_thread(os.read, self.master_fd, 1024)
+            self._flush_tx()
+
+            try:
+                chunk = os.read(self.master_fd, 1024)
+            except BlockingIOError:
+                await asyncio.sleep(0.01)
+                continue
+            except OSError as exc:
+                self.error = str(exc)
+                return
+
             if not chunk:
                 await asyncio.sleep(0.01)
                 continue
