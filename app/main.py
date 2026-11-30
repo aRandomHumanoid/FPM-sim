@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from .gcode_engine import MarlinEngine
 from .machine import PrinterState
-from .probing import ProbeWorld
+from .probing import ProbeWorld, require_probe_backend
 from .serial_bridge import SerialSink, VirtualSerialBridge
 
 
@@ -169,6 +169,14 @@ app.mount("/meshes", StaticFiles(directory=MESH_DIR), name="meshes")
 
 @app.on_event("startup")
 async def startup_event() -> None:
+    # Refuse to start rather than accept probes we cannot answer: see
+    # PROBE_BACKEND_ERROR in probing.py for why a miss would look plausible.
+    try:
+        require_probe_backend()
+    except RuntimeError as exc:
+        print(f"[startup] {exc}", flush=True)
+        raise
+
     await runtime.start()
     await serial_bridge.start(
         enqueue_line=runtime.enqueue_line,

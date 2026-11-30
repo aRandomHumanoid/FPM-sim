@@ -8,6 +8,28 @@ import numpy as np
 import trimesh
 
 
+# `mesh.ray.intersects_location` indexes triangles with an rtree, so probing
+# needs that package even though nothing in this module imports it directly.
+# Without it the failure is easy to misread: G38.2/G38.3 raise once per probe,
+# and `in_contact` below swallows the same error and answers "not touching", so
+# G38.4/G38.5 return a wrong result rather than an error. Check once, up front.
+try:
+    import rtree as _rtree  # noqa: F401
+except ImportError as _rtree_error:
+    PROBE_BACKEND_ERROR: Optional[str] = (
+        f"mesh probing requires the 'rtree' package ({_rtree_error}). "
+        "Install the dependencies with: pip install -r requirements.txt"
+    )
+else:
+    PROBE_BACKEND_ERROR = None
+
+
+def require_probe_backend() -> None:
+    """Raise unless the mesh probing backend is importable."""
+    if PROBE_BACKEND_ERROR is not None:
+        raise RuntimeError(PROBE_BACKEND_ERROR)
+
+
 @dataclass(slots=True)
 class ProbeHit:
     point: np.ndarray
